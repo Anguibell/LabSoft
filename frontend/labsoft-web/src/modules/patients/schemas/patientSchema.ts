@@ -25,6 +25,29 @@ export const patientSchema = z.object({
   // Transforma automáticamente el string vacío a undefined
   titularId: z.string().uuid().optional().or(z.literal('')).transform(val => val === '' ? undefined : val),
   //titularId: z.string().uuid().optional().or(z.literal('')),
+}).superRefine((data, ctx) => {
+  if (data.esRecienNacido) {
+    if (!data.titularId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['titularId'],
+        message: 'Debe seleccionar un representante legal (titular)',
+      });
+    }
+    if (!data.parentesco || data.parentesco === 'Titular') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['parentesco'],
+        message: 'Debe seleccionar el parentesco del paciente',
+      });
+    }
+  } else if (!data.cedula || data.cedula.trim() === '') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['cedula'],
+      message: 'La cédula es obligatoria',
+    });
+  }
 });
 
 export type PatientFormInputs = z.infer<typeof patientSchema>;

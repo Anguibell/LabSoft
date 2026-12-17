@@ -21,6 +21,7 @@ export default function PatientForm({ initialValues, onSubmit, isLoading, server
     handleSubmit,
     control,
     setValue, // EXTRACCIÓN CLAVE PARA PODER MODIFICAR VALORES
+    getValues,
     formState: { errors },
   } = useForm<PatientFormInputs>({
     resolver: zodResolver(patientSchema),
@@ -58,21 +59,25 @@ export default function PatientForm({ initialValues, onSubmit, isLoading, server
   useEffect(() => {
     if (isRecienNacido) {
       setValue('cedula', '', { shouldValidate: true });
-      setValue('parentesco', sexoActual === 'Femenino' ? 'Hija' : 'Hijo');
+      if (getValues('parentesco') !== 'Otro') {
+      setValue('parentesco', sexoActual === 'Femenino' ? 'Hija' : 'Hijo', { shouldValidate: true });
+    }
     } else {
       setValue('titularId', undefined); // Limpia el titular si desmarca la casilla
     }
-  }, [isRecienNacido, sexoActual, setValue]);
+  }, [isRecienNacido, sexoActual, setValue, getValues]);
 
   const handleFormSubmit = (data: PatientFormInputs) => {
-    // Si es recién nacido, asegurar que el payload lleve parentesco y titular
-    const payloadToSubmit = {
-      ...data,
-      titularId: data.titularId === '' ? undefined : data.titularId,
-      parentesco: data.esRecienNacido ? data.parentesco : 'Titular',
-    };
-    onSubmit(payloadToSubmit as PatientFormInputs);
+  const payloadToSubmit: PatientFormInputs = {
+    ...data,
+    cedula: data.esRecienNacido ? undefined : (data.cedula?.trim() || undefined),
+    nombre: data.nombre.trim(),
+    apellido: data.apellido.trim(),
+    titularId: data.esRecienNacido ? data.titularId : undefined,
+    parentesco: data.esRecienNacido ? data.parentesco : 'Titular',
   };
+  onSubmit(payloadToSubmit);
+};
 
   return (
     <form onSubmit={handleSubmit(handleFormSubmit)} className="space-y-8">

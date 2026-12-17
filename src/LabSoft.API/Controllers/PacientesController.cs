@@ -3,6 +3,8 @@ using LabSoft.Domain.Entities;
 using LabSoft.Application.Interfaces;
 using LabSoft.Application.DTOs;
 using Microsoft.AspNetCore.Authorization;
+using LabSoft.Application.Helpers;
+using LabSoft.Application.Mappers;
 
 namespace LabSoft.API.Controllers;
 
@@ -101,94 +103,89 @@ public class PacientesController : ControllerBase
         return Ok(dto);
     }
 
-    // POST: api/pacientes
-    [HttpPost]
-    public async Task<ActionResult> CreatePaciente([FromBody] PacienteDto dto)
+    private async Task<ActionResult?> ValidarPacienteAsync(PacienteDto dto, Guid? pacienteIdActual = null)
     {
-        // 1. VALIDACIÓN: Cédula única
-        if (!string.IsNullOrWhiteSpace(dto.Cedula))
+        var cedulaNormalizada = dto.EsRecienNacido
+            ? null
+            : StringHelper.NormalizarOpcional(dto.Cedula);
+
+        // 1. Cédula obligatoria si NO está marcado como recién nacido / menor sin ID
+        if (!dto.EsRecienNacido && cedulaNormalizada == null)
         {
-            bool existe = await _pacienteRepository.ExisteCedulaAsync(dto.Cedula);
-            if (existe) 
+            return BadRequest(new { message = "La cédula es obligatoria para pacientes con documento de identidad." });
+        }
+
+        // 2. Representante obligatorio si es recién nacido / menor sin ID
+        if (dto.EsRecienNacido && !dto.TitularId.HasValue)
+        {
+            return BadRequest(new { message = "Debe seleccionar un representante legal (titular) para un paciente sin identificación." });
+        }
+
+        // 3. Cédula única (solo cuando hay cédula real)
+        if (cedulaNormalizada != null)
+        {
+            bool existe = pacienteIdActual.HasValue
+                ? await _pacienteRepository.ExisteCedulaAsync(cedulaNormalizada, pacienteIdActual.Value)
+                : await _pacienteRepository.ExisteCedulaAsync(cedulaNormalizada);
+
+            if (existe)
             {
-                return BadRequest(new { message = "La cédula ingresada ya se encuentra registrada en otro paciente." });
+                var mensaje = pacienteIdActual.HasValue
+                    ? "La cédula ingresada ya pertenece a otro paciente registrado."
+                    : "La cédula ingresada ya se encuentra registrada en otro paciente.";
+                return BadRequest(new { message = mensaje });
             }
         }
 
-        // 2. VALIDACIÓN: El representante debe existir y NO puede ser un menor sin ID
+        // 4. Validación del representante legal
         if (dto.TitularId.HasValue)
         {
+            if (pacienteIdActual.HasValue && dto.TitularId.Value == pacienteIdActual.Value)
+            {
+                return BadRequest(new { message = "Un paciente no puede ser su propio representante legal." });
+            }
+
             var titular = await _pacienteRepository.GetByIdAsync(dto.TitularId.Value);
             if (titular == null)
             {
                 return BadRequest(new { message = "El representante legal seleccionado no existe en el sistema." });
             }
-            // --> NUEVA REGLA DE NEGOCIO <--
-            if (titular.EsRecienNacido || string.IsNullOrWhiteSpace(titular.Cedula)) 
+
+            if (titular.EsRecienNacido || string.IsNullOrWhiteSpace(titular.Cedula))
             {
                 return BadRequest(new { message = "El paciente seleccionado no posee un documento de identidad válido para ser representante legal." });
             }
         }
 
-        // 3. Mapeo del DTO a la Entidad (Solo datos propios de la tabla)
-        var paciente = new Paciente
-        {
-            Id = Guid.NewGuid(),
-            Cedula = dto.Cedula,
-            EsRecienNacido = dto.EsRecienNacido,
-            Nombre = dto.Nombre,
-            Apellido = dto.Apellido,
-            FechaNacimiento = DateTime.SpecifyKind(dto.FechaNacimiento, DateTimeKind.Utc),
-            Sexo = dto.Sexo,
-            Telefono = dto.Telefono,
-            TelefonoAlternativo = dto.TelefonoAlternativo,
-            Correo = dto.Correo,
-            CorreoAlternativo = dto.CorreoAlternativo,
-            Domicilio = dto.Domicilio,
-            NotaMedica = dto.NotaMedica,
-            NumeroAfiliado = dto.NumeroAfiliado,
-            Parentesco = dto.Parentesco,
-            TitularId = dto.TitularId
-        };
-
-        await _pacienteRepository.AddAsync(paciente);
-        
-        return CreatedAtAction(nameof(GetPacienteById), new { id = paciente.Id }, paciente);
+        return null;
     }
 
-    // PUT: api/pacientes/5
+    // POST: api/pacientes
+    [HttpPost]
+    public async Task<ActionResult> CreatePaciente([FromBody] PacienteDto dto)
+    {
+        var errorValidacion = await ValidarPacienteAsync(dto);
+        if (errorValidacion != null) return errorValidacion;
+
+        var paciente = new Paciente { Id = Guid.NewGuid() };
+        paciente.ApplyFromDto(dto);
+
+        await _pacienteRepository.AddAsync(paciente);
+
+        return CreatedAtAction(nameof(GetPacienteById), new { id = paciente.Id }, paciente.ToDto());
+    }
+
+    // PUT: api/pacientes/{id}
     [HttpPut("{id:guid}")]
-    public async Task<IActionResult> UpdatePaciente(Guid id, [FromBody] PacienteDto dto) // AHORA USA DTO
+    public async Task<IActionResult> UpdatePaciente(Guid id, [FromBody] PacienteDto dto)
     {
         if (id != dto.Id)
         {
             return BadRequest(new { message = "El ID de la URL no coincide con el ID del objeto." });
         }
 
-        // 1. VALIDACIÓN: Cédula única (IGNORANDO AL PACIENTE ACTUAL PARA PERMITIR EDICIÓN)
-        if (!string.IsNullOrWhiteSpace(dto.Cedula))
-        {
-            bool existe = await _pacienteRepository.ExisteCedulaAsync(dto.Cedula, id); // <-- CORREGIDO: Se pasa el ID
-            if (existe) 
-            {
-                return BadRequest(new { message = "La cédula ingresada ya pertenece a otro paciente registrado." });
-            }
-        }
-
-        // 2. VALIDACIÓN: El representante debe existir y NO puede ser un menor sin ID
-        if (dto.TitularId.HasValue)
-        {
-            var titular = await _pacienteRepository.GetByIdAsync(dto.TitularId.Value);
-            if (titular == null)
-            {
-                return BadRequest(new { message = "El representante legal seleccionado no existe en el sistema." });
-            }
-            // --> NUEVA REGLA DE NEGOCIO <--
-            if (titular.EsRecienNacido || string.IsNullOrWhiteSpace(titular.Cedula)) 
-            {
-                return BadRequest(new { message = "El paciente seleccionado no posee un documento de identidad válido para ser representante legal." });
-            }
-        }
+        var errorValidacion = await ValidarPacienteAsync(dto, id);
+        if (errorValidacion != null) return errorValidacion;
 
         var pacienteExistente = await _pacienteRepository.GetByIdAsync(id);
         if (pacienteExistente == null)
@@ -196,26 +193,10 @@ public class PacientesController : ControllerBase
             return NotFound(new { message = "El paciente que intenta editar no fue encontrado." });
         }
 
-        // 3. Mapeo del DTO a la Entidad existente
-        pacienteExistente.Cedula = dto.Cedula;
-        pacienteExistente.EsRecienNacido = dto.EsRecienNacido;
-        pacienteExistente.Nombre = dto.Nombre;
-        pacienteExistente.Apellido = dto.Apellido;
-        pacienteExistente.FechaNacimiento = DateTime.SpecifyKind(dto.FechaNacimiento, DateTimeKind.Utc);
-        pacienteExistente.Sexo = dto.Sexo;
-        pacienteExistente.Telefono = dto.Telefono;
-        pacienteExistente.TelefonoAlternativo = dto.TelefonoAlternativo;
-        pacienteExistente.Correo = dto.Correo;
-        pacienteExistente.CorreoAlternativo = dto.CorreoAlternativo;
-        pacienteExistente.Domicilio = dto.Domicilio;
-        pacienteExistente.NotaMedica = dto.NotaMedica;
-        pacienteExistente.NumeroAfiliado = dto.NumeroAfiliado;
-        pacienteExistente.Parentesco = dto.Parentesco;
-        pacienteExistente.TitularId = dto.TitularId;
-
+        pacienteExistente.ApplyFromDto(dto);
         await _pacienteRepository.UpdateAsync(pacienteExistente);
 
-        return NoContent(); 
+        return NoContent();
     }
 
     // GET: api/pacientes/{id}/historial
